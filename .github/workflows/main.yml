@@ -1,0 +1,130 @@
+name: Android Emulator Remote
+
+on:
+  workflow_dispatch:
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-kvm
+          sudo chmod 666 /dev/kvm || true
+
+      - name: Install Desktop Environment
+        run: |
+          sudo apt-get update
+
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            xfce4 \
+            xfce4-goodies \
+            tigervnc-standalone-server \
+            tigervnc-common \
+            dbus-x11 \
+            x11-xserver-utils \
+            net-tools \
+            wget \
+            curl \
+            git \
+            unzip
+
+      - name: Configure VNC
+        run: |
+          mkdir -p ~/.vnc
+
+          echo "github" | vncpasswd -f > ~/.vnc/passwd
+          chmod 600 ~/.vnc/passwd
+
+          cat > ~/.vnc/xstartup << 'EOF'
+          #!/bin/bash
+          xrdb $HOME/.Xresources
+          startxfce4 &
+          EOF
+
+          chmod +x ~/.vnc/xstartup
+
+      - name: Start VNC Server
+        run: |
+          vncserver :1 \
+            -geometry 1280x720 \
+            -depth 24
+
+      - name: Install noVNC
+        run: |
+          git clone https://github.com/novnc/noVNC.git ~/noVNC
+          git clone https://github.com/novnc/websockify.git ~/noVNC/utils/websockify
+
+      - name: Start noVNC
+        run: |
+          nohup ~/noVNC/utils/novnc_proxy \
+            --vnc localhost:5901 \
+            --listen 6080 \
+            > novnc.log 2>&1 &
+
+      - name: Install Cloudflared
+        run: |
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          sudo mv cloudflared /usr/local/bin/cloudflared
+
+      - name: Create Temporary Cloudflare URL
+        run: |
+          nohup cloudflared tunnel \
+            --url http://localhost:6080 \
+            > cloudflared.log 2>&1 &
+
+          echo "Waiting for Cloudflare URL..."
+
+          for i in {1..60}; do
+            URL=$(grep -o 'https://[-a-zA-Z0-9]*\.trycloudflare\.com' cloudflared.log | head -1)
+
+            if [ ! -z "$URL" ]; then
+              echo ""
+              echo "========================================"
+              echo "REMOTE DESKTOP URL"
+              echo "$URL/vnc.html"
+              echo ""
+              echo "VNC PASSWORD: github"
+              echo "========================================"
+              echo ""
+              break
+            fi
+
+            sleep 2
+          done
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Start Android Emulator
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          emulator-options: >
+            -gpu swiftshader_indirect
+            -noaudio
+            -no-snapshot
+            -camera-back none
+            -camera-front none
+          script: |
+            adb wait-for-device
+
+            echo "=================================="
+            echo "ANDROID EMULATOR IS READY"
+            echo "=================================="
+
+            adb devices
+
+            while true; do
+              sleep 60
+            done
